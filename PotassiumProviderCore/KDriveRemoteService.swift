@@ -225,6 +225,7 @@ public struct PotassiumKDriveService: KDriveFileProviding, KDriveWorkingSetRemot
     private let apiClient: InfomaniakAPIClient
     private let driveClient: InfomaniakAPIClient
     private let service: KDriveService
+    private let retryExecutor: KDriveRateLimitRetryExecutor
     private let diagnosticRecorder: (any ProviderDiagnosticRecording)?
     private let diagnosticSource: ProviderDiagnosticSource
 
@@ -261,6 +262,23 @@ public struct PotassiumKDriveService: KDriveFileProviding, KDriveWorkingSetRemot
         diagnosticRecorder: (any ProviderDiagnosticRecording)? = nil,
         diagnosticSource: ProviderDiagnosticSource = .app
     ) {
+        self.init(
+            bearerToken: bearerToken, apiBaseURL: apiBaseURL, driveBaseURL: driveBaseURL,
+            session: session, diagnosticRecorder: diagnosticRecorder,
+            diagnosticSource: diagnosticSource, retryExecutor: .live
+        )
+    }
+
+    init(
+        bearerToken: String,
+        apiBaseURL: URL = ProviderConstants.apiBaseURL,
+        driveBaseURL: URL = ProviderConstants.driveBaseURL,
+        session: URLSession = .shared,
+        diagnosticRecorder: (any ProviderDiagnosticRecording)? = nil,
+        diagnosticSource: ProviderDiagnosticSource = .app,
+        retryExecutor: KDriveRateLimitRetryExecutor
+    ) {
+        self.retryExecutor = retryExecutor
         self.apiClient = InfomaniakAPIClient(
             configuration: APIClientConfiguration(baseURL: apiBaseURL, bearerToken: bearerToken),
             session: session
@@ -451,27 +469,41 @@ public struct PotassiumKDriveService: KDriveFileProviding, KDriveWorkingSetRemot
     }
 
     public func downloadFileOperation(driveID: Int, fileID: Int) throws -> KDriveTransferOperation<Data> {
-        let operation = try service.downloadFile(driveId: driveID, fileId: fileID)
+        let sequence = KDriveDownloadSequence()
+        let progress = Progress(totalUnitCount: 1_000)
         let diagnosticSpan = makeDeferredDiagnosticSpan(for: .downloadFile)
+        progress.cancellationHandler = { [weak sequence] in
+            Task { await sequence?.cancel() }
+        }
         return KDriveTransferOperation(
-            progress: operation.progress,
+            progress: progress,
             value: {
-                let span = await diagnosticSpan.resolve()
-                let progressTask = Self.trackProgress(
-                    operation.progress,
-                    with: span
-                )
-                defer { progressTask.cancel() }
-                return try await performNetworkOperation(
-                    .downloadFile,
-                    existingSpan: span
-                ) {
-                    try await operation.value
+                try await sequence.value {
+                    let span = await diagnosticSpan.resolve()
+                    let progressTask = Self.trackProgress(progress, with: span)
+                    defer { progressTask.cancel() }
+                    return try await performNetworkOperation(.downloadFile, existingSpan: span) {
+                        try Task.checkCancellation()
+                        guard !progress.isCancelled else { throw CancellationError() }
+                        // A failed URLSession task cannot be resumed for the next attempt.
+                        let request = try service.downloadFile(driveId: driveID, fileId: fileID)
+                        let observation = request.progress.observe(\.fractionCompleted) { child, _ in
+                            let fraction = child.fractionCompleted
+                            guard fraction.isFinite, fraction > 0 else { return }
+                            // Error response bytes must never report a completed download.
+                            let units = Int64(min(fraction, 0.999) * 1_000)
+                            progress.completedUnitCount = max(progress.completedUnitCount, units)
+                        }
+                        defer { observation.invalidate() }
+                        let data = try await request.value
+                        progress.completedUnitCount = progress.totalUnitCount
+                        return data
+                    }
                 }
             },
             cancellation: {
-                operation.cancel()
                 Task {
+                    await sequence.cancel()
                     await diagnosticSpan.cancel()
                 }
             }
@@ -1039,7 +1071,19 @@ public struct PotassiumKDriveService: KDriveFileProviding, KDriveWorkingSetRemot
         ProviderLog.network.debug("network start operation(\(operation.rawValue, privacy: .public)) correlationID(\(correlationID, privacy: .public))")
 
         do {
-            let value = try await span.withCorrelation(operation: work)
+            let value = try await span.withCorrelation {
+                guard !KDriveRateLimitRetryExecutor.polling else { return try await work() }
+                switch operation {
+                case .itemLookup, .listDirectory, .listAdvancedDirectory, .listTrash,
+                     .thumbnail, .downloadFile, .trashedItem, .fileVersions:
+                    return try await retryExecutor.perform(work) { attempt, delay in
+                        let milliseconds = Int(delay.seconds * 1_000)
+                        ProviderLog.network.info("read throttled operation(\(operation.rawValue, privacy: .public)) retry(\(attempt, privacy: .public)) delayMs(\(milliseconds, privacy: .public))")
+                    }
+                default:
+                    return try await work()
+                }
+            }
             let durationMilliseconds = Int(Date().timeIntervalSince(startedAt) * 1_000)
             ProviderLog.network.info("network success operation(\(operation.rawValue, privacy: .public)) correlationID(\(correlationID, privacy: .public)) durationMilliseconds(\(durationMilliseconds, privacy: .public))")
             await span.complete(statusClass: .success)

@@ -222,8 +222,17 @@ possible on individual routes. HTTP 408 and 429 are classified as retryable
 potassiumChannel supplies Retry-After metadata, the adapter retains only a
 parsed nonnegative delta-seconds integer. HTTP-date or invalid values are
 discarded, and raw headers and response bodies are never logged or persisted.
-The provider still delegates retry scheduling to File Provider; it does not
-sleep or run an independent retry loop.
+For HTTP 429 only, item and trashed-item lookups, ordinary and advanced
+directory pages, trash listings, file versions, thumbnails and downloads get
+up to three additional attempts. The retry policy can use a valid HTTP date
+transiently as well as a nonnegative seconds value. Each wait is capped at
+60 seconds. Missing or invalid values use 1, 2 and 4 seconds with ±20% jitter.
+Exhaustion returns the original final error for File Provider recovery.
+
+Mutations, working-set polls (including child folder reads), and operations
+outside this list never enter the retry loop. HTTP 408 and 5xx keep their
+existing recovery mappings. A download creates a fresh request on each attempt
+and shares the same cancellation, progress and diagnostic span across waiters.
 
 ## Advanced Listing Response Mapping
 

@@ -192,6 +192,9 @@ For an HTTP rejection, durable diagnostics keep only the numeric status and
 closed recovery class. The API adapter may retain a parsed nonnegative
 Retry-After delta-seconds integer for retry decisions, but never copies the raw
 header value or response body into JSONL, unified logs, activities, or exports.
+Throttled reads log only the operation name, retry number and computed
+delay in milliseconds. One span covers all attempts and has a single terminal
+outcome. An HTTP date is used only while computing a delay.
 Share adapter diagnostics likewise never retain the selected access value,
 expiration, password, or returned URL.
 

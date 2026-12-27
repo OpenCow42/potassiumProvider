@@ -4,6 +4,13 @@ The extension implements `NSFileProviderReplicatedExtension`. The system owns th
 local file-provider storage and calls the extension when it needs metadata,
 bytes, mutations, or enumeration.
 
+## Rate limits
+
+The [read retry policy](KDRIVE_API_MAPPING.md#retry-and-error-evidence) runs
+inside one logical operation. Cancelling a download stops its current request
+or sleep. A working-set poll propagates HTTP 429 immediately so the existing
+transaction and watermark rules apply. Mutations remain single-attempt.
+
 ## Runtime Loading
 
 Most callbacks begin by loading `FileProviderRuntime`:
