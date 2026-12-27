@@ -206,7 +206,9 @@ public struct KDriveWorkingSetPollCoordinator: Sendable {
     ) async throws -> KDriveWorkingSetPollOutcome {
         try await WorkingSetPollScheduling.shared.withPermit(domainIdentifier: domainIdentifier,
             coalescePending: coalescePendingMaterializationPolls) {
-            try await pollExclusively(now: now, minimumInterval: minimumInterval, onSnapshotRetry: onSnapshotRetry)
+            try await KDriveRateLimitRetryExecutor.$polling.withValue(true) {
+                try await pollExclusively(now: now, minimumInterval: minimumInterval, onSnapshotRetry: onSnapshotRetry)
+            }
         }
     }
 

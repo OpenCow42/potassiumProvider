@@ -151,6 +151,13 @@ the command-line matrix above.
 Use `xcodebuild -showdestinations` to copy exact Mac or visionOS destinations if
 local Xcode requires a more specific variant.
 
+## Throttled reads
+
+When kDrive returns HTTP 429, interactive metadata, listing, thumbnail and
+download reads can wait and retry up to three times. Cancel the operation to
+stop the wait. The provider never automatically replays writes. See the
+[retry policy](doc/KDRIVE_API_MAPPING.md#retry-and-error-evidence).
+
 ## Safety Notes
 
 - Do not commit bearer tokens, refresh tokens, account identifiers, private

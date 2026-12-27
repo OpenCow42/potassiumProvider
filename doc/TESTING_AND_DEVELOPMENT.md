@@ -524,7 +524,10 @@ kDrive account. Do not use customer data.
    provider has a file-backed session path.
 5. With a sanitized mock response, confirm HTTP 408 and 429 map to File Provider
    `.serverUnreachable`, a numeric Retry-After value is parsed, and invalid or
-   HTTP-date values are discarded without entering diagnostics.
+   HTTP-date values are excluded from durable diagnostics. Run
+   `KDriveRateLimitRetryTests` for header parsing, bounded jitter, cancellation
+   during sleep, fresh download requests, exhaustion, polling and mutation
+   exclusions. All waits use injected test clocks or cancellable sleepers.
 
 Automated `AsyncOperationLimiter` tests cover the concurrency cap, cancellation
 while waiting, and permit release after errors. These manual checks cover the

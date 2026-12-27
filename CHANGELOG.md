@@ -4,6 +4,10 @@
 
 ### Fixed
 
+- Retry throttled metadata, listing, thumbnail and download reads with a
+  cancellable budget. Working-set polls and mutations keep their existing
+  scheduling and single-attempt semantics.
+
 - Restore OAuth drive discovery by following the official iOS kDrive client:
   load `GET /2/drive/init` directly and expose drives whose role is neither
   `none` nor `external`, without requiring `/1/account` authorization.
