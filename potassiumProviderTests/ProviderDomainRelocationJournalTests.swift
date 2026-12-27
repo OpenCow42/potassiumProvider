@@ -37,11 +37,25 @@ struct ProviderDomainRelocationJournalTests {
         try await store.save(journal)
         #expect(try await store.journal(configurationIdentifier: "configuration-1") == journal)
 
+        let reopened = ProviderDomainRelocationFileStore(directoryURL: directoryURL)
+        #expect(try await reopened.pendingPreservedData().isEmpty)
+        let location = ProviderPreservedDataLocation(
+            url: directoryURL.appendingPathComponent("untouched"), driveName: source.driveName
+        )
+        journal.phase = .sourceRemoved
+        journal.preservedData = location
+        try await store.save(journal)
+        #expect(try await reopened.journal(configurationIdentifier: "configuration-1")?.preservedData == location)
+        try await reopened.acknowledgePreservedData(id: UUID())
+        #expect(try await reopened.pendingPreservedData() == [location])
+        try await reopened.acknowledgePreservedData(id: location.id)
+
         journal.phase = .targetConfigurationSaved
         journal.targetDomainIdentifier = "domain-new"
         journal.updatedAt = journal.updatedAt.addingTimeInterval(1)
         try await store.save(journal)
 
+        #expect(try await reopened.pendingPreservedData().isEmpty)
         let allJournals = try await store.allJournals()
         #expect(allJournals == [journal])
         #expect(allJournals.first?.sourceConfiguration.domainIdentifier == "domain-old")

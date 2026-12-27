@@ -83,6 +83,29 @@ struct PotassiumProviderAppModelExternalStorageLifecycleTests {
         #expect(context.model.errorMessage == nil)
     }
 
+    @Test(arguments: [false, true])
+    func preservedLocationSurvivesCompletionOrRollbackUntilAcknowledged(rollback: Bool) async throws {
+        let context = try await makeContext(knownFolderState: .inactive, failExternalRegistration: rollback)
+        defer { try? FileManager.default.removeItem(at: context.directoryURL) }
+        let file = context.directoryURL.appendingPathComponent("unsynced")
+        let bytes = Data("fixture".utf8)
+        try bytes.write(to: file)
+        context.registrar.preservedURL = file
+        await context.model.moveDomain(context.sourceConfiguration, toExternalVolume: context.externalVolume)
+        let location = try #require(context.model.preservedDataLocation)
+        #expect(location.url == file)
+        #expect(location.driveName == context.sourceConfiguration.driveName)
+        #expect(try await context.journalStore.allJournals().isEmpty)
+
+        context.model.preservedDataLocation = nil
+        await context.model.reloadStoredState()
+        #expect(context.model.preservedDataLocation == location)
+        await context.model.acknowledgePreservedData(location)
+        await context.model.reloadStoredState()
+        #expect(context.model.preservedDataLocation == nil)
+        #expect(try Data(contentsOf: file) == bytes)
+    }
+
     @Test func failedTargetRegistrationRecreatesSourcePlacementWithFreshDomainIdentifier() async throws {
         let context = try await makeContext(
             knownFolderState: .inactive,
@@ -138,6 +161,19 @@ struct PotassiumProviderAppModelExternalStorageLifecycleTests {
         #expect(context.model.errorMessage?.contains("Could not change storage") == true)
     }
 
+    @Test(arguments: [ProviderKnownFolderLayout.legacyPrivate, .machineNamespace])
+    func relocationReclaimsTheConfiguredKnownFolderParent(layout: ProviderKnownFolderLayout) async throws {
+        let context = try await makeContext(knownFolderState: .active, knownFolderLayout: layout)
+        defer { try? FileManager.default.removeItem(at: context.directoryURL) }
+        await context.model.moveDomain(context.sourceConfiguration, toExternalVolume: context.externalVolume)
+        let moved = try #require(try await context.domainStore.configuration(configurationIdentifier: context.sourceConfiguration.configurationIdentifier))
+        #expect(context.model.errorMessage == nil)
+        #expect(moved.knownFolderLayout == layout)
+        #expect(context.registrar.events.contains(.claim(domainIdentifier: moved.domainIdentifier,
+            parentFileID: layout == .machineNamespace ? ExternalStorageLifecycleRemote.namespaceFileID : ExternalStorageLifecycleRemote.privateDirectoryFileID)))
+        #expect(try await context.journalStore.allJournals().isEmpty)
+    }
+
     @Test func knownFolderReclaimFailureKeepsSuccessfulPlacementAndPersistsRepairState() async throws {
         let context = try await makeContext(
             knownFolderState: .active,
@@ -169,7 +205,7 @@ struct PotassiumProviderAppModelExternalStorageLifecycleTests {
         #expect(context.registrar.events.contains(
             .claim(
                 domainIdentifier: movedConfiguration.domainIdentifier,
-                parentFileID: ExternalStorageLifecycleRemote.privateDirectoryFileID
+                parentFileID: ExternalStorageLifecycleRemote.namespaceFileID
             )
         ))
         #expect(await context.snapshotStore.removedDomainIdentifiers == [
@@ -283,6 +319,7 @@ struct PotassiumProviderAppModelExternalStorageLifecycleTests {
     private func makeContext(
         knownFolderState: ProviderKnownFolderSyncState,
         encryptionMode: ProviderEncryptionMode = .legacyPlaintext,
+        knownFolderLayout: ProviderKnownFolderLayout = .machineNamespace,
         failExternalRegistration: Bool = false,
         failKnownFolderClaim: Bool = false
     ) async throws -> ExternalStorageLifecycleContext {
@@ -315,6 +352,7 @@ struct PotassiumProviderAppModelExternalStorageLifecycleTests {
             driveID: 42,
             driveName: "Test Drive",
             rootFileID: 1,
+            knownFolderLayout: knownFolderLayout,
             encryptionMode: encryptionMode,
             storageLocation: .onThisMac,
             createdAt: Date(timeIntervalSince1970: 1),
@@ -384,7 +422,8 @@ struct PotassiumProviderAppModelExternalStorageLifecycleTests {
             snapshotStore: snapshotStore,
             eventStore: eventStore,
             automaticallyReloadStoredState: false,
-            fileProviderFactory: { _ in remote }
+            fileProviderFactory: { _ in remote },
+            computerNameProvider: { "Media Test Mac" }
         )
         await model.reloadStoredState()
         registrar.resetEvents()
@@ -444,6 +483,7 @@ private final class ExternalStorageLifecycleRegistrar: ProviderDomainRegistering
         let volumeUUID: UUID?
     }
 
+    var preservedURL: URL?
     private(set) var events: [Event] = []
     private var registrations: [String: Registration] = [:]
     private var knownFolderStates: [String: ProviderKnownFolderSyncState]
@@ -552,7 +592,7 @@ private final class ExternalStorageLifecycleRegistrar: ProviderDomainRegistering
         events.append(.removePreservingData(domainIdentifier: configuration.domainIdentifier))
         registrations[configuration.domainIdentifier] = nil
         knownFolderStates[configuration.domainIdentifier] = nil
-        return nil
+        return preservedURL
     }
 
     func reconnectDomain(for configuration: ProviderDomainConfiguration) async throws {
@@ -670,6 +710,7 @@ private actor ExternalStorageLifecycleEventStore: KDriveProviderEventStoring {
 
 private struct ExternalStorageLifecycleRemote: KDriveFileProviding {
     static let privateDirectoryFileID = 77
+    static let namespaceFileID = 88
 
     func listDrives() async throws -> [KDriveDriveSummary] {
         throw ExternalStorageLifecycleTestError.unexpectedRemoteCall
@@ -687,8 +728,8 @@ private struct ExternalStorageLifecycleRemote: KDriveFileProviding {
     ) async throws -> KDriveItemPage {
         KDriveItemPage(
             items: [KDriveRemoteItem(
-                id: Self.privateDirectoryFileID,
-                name: KDrivePrivateDirectoryResolver.directoryName,
+                id: folderID == Self.privateDirectoryFileID ? Self.namespaceFileID : Self.privateDirectoryFileID,
+                name: folderID == Self.privateDirectoryFileID ? "Media Test Mac" : KDrivePrivateDirectoryResolver.directoryName,
                 type: "dir",
                 status: "ok",
                 driveID: driveID,

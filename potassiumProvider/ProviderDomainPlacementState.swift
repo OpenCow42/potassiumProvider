@@ -49,12 +49,6 @@ enum ProviderDomainPlacementState: Equatable, Sendable {
     }
 }
 
-struct ProviderPreservedDataLocation: Identifiable, Equatable, Sendable {
-    let id = UUID()
-    let url: URL
-    let driveName: String
-}
-
 extension ProviderDomainStorageLocation {
     var userFacingTitle: String {
         switch self {

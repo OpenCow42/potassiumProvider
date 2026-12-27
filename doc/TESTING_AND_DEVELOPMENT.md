@@ -551,14 +551,17 @@ account or credential data.
 5. Move On This Mac → external → On This Mac. Confirm the source stabilizes,
    offline files can be downloaded again, generated domain IDs change as expected,
    stable configuration/UI identity does not, and any preserved dirty-data URL is
-   shown with Reveal in Finder rather than deleted automatically.
+   shown with Reveal in Finder. Quit before acknowledging the reminder. Verify
+   it appears again after launch, then dismiss it. Confirm the preserved bytes
+   are unchanged and the reminder stays dismissed after the next launch.
 6. Interrupt a move after known-folder release, source removal, target save, and
    target registration in separate runs. Relaunch and confirm the journal yields
    Needs Repair, Repair completes or safely restores the source, and stale old
    domain-keyed SQLite rows are removed only after the authoritative placement is
    known.
 7. With Desktop & Documents active, repeat both move directions. Confirm both
-   folders are released together before removal, reclaimed together afterward,
+   folders are released together before removal, reclaimed under the original
+   Private or per-Mac parent afterward,
    renewed Apple consent is handled, and a failed reclaim remains a repairable
    state without rolling back a successfully registered target.
 8. Attach the volume to a different Mac or clean test user that lacks this app's

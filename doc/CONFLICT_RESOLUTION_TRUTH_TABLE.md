@@ -13,6 +13,16 @@ engines. Each request must remain within its configured engine; encrypted v2
 must never route through the plaintext implementation. The maintained tables
 below are independently normative for their respective domain type.
 
+## Storage relocation recovery on macOS
+
+| Condition | Recovery decision | Regression evidence |
+| --- | --- | --- |
+| Source removal returns unsynced data | Persist a private recovery location at source removal. Reload the reminder after interruption, success or rollback. Reveal and Dismiss clear only the selected reminder and preserve all files. | `ProviderDomainRelocationJournalTests`, `preservedLocationSurvivesCompletionOrRollbackUntilAcknowledged` |
+| Reclaim Desktop and Documents | Use Private for the legacy layout or the configured machine namespace for the per-Mac layout. Retain the repair journal if the claim fails. | `relocationReclaimsTheConfiguredKnownFolderParent`, `knownFolderReclaimFailureKeepsSuccessfulPlacementAndPersistsRepairState` |
+
+Physical disconnect and recovery remain open checks in the
+[external-drive matrix](TESTING_AND_DEVELOPMENT.md#required-physical-matrix).
+
 ## Merge Integration Audit Status
 
 2026-09-15 external-storage integration: PR #6 incorporates `main` at `7ba89bf`.

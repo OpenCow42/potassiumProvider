@@ -1,5 +1,18 @@
 import Foundation
 
+/// Private recovery pointer returned by File Provider for one removal.
+public struct ProviderPreservedDataLocation: Identifiable, Codable, Equatable, Sendable {
+    public let id: UUID
+    public let url: URL
+    public let driveName: String
+
+    public init(url: URL, driveName: String) {
+        self.id = UUID()
+        self.url = url
+        self.driveName = driveName
+    }
+}
+
 /// Durable progress for a remove-and-recreate File Provider storage transition.
 ///
 /// File Provider does not provide an in-place domain move API. Keeping this journal in
@@ -13,6 +26,9 @@ public struct ProviderDomainRelocationJournal: Codable, Equatable, Identifiable,
     public var targetStorageLocation: ProviderDomainStorageLocation
     public var targetDomainIdentifier: String?
     public var knownFoldersWereActive: Bool
+    /// Provider-returned preserved data is private recovery state. It must not
+    /// disappear when a worker exits after source removal.
+    public var preservedData: ProviderPreservedDataLocation?
     public var phase: ProviderDomainRelocationPhase
     public var createdAt: Date
     public var updatedAt: Date
@@ -32,6 +48,7 @@ public struct ProviderDomainRelocationJournal: Codable, Equatable, Identifiable,
         self.targetStorageLocation = targetStorageLocation
         self.targetDomainIdentifier = targetDomainIdentifier
         self.knownFoldersWereActive = knownFoldersWereActive
+        self.preservedData = nil
         self.phase = phase
         self.createdAt = createdAt
         self.updatedAt = updatedAt
@@ -49,6 +66,8 @@ public enum ProviderDomainRelocationPhase: String, Codable, Equatable, Sendable 
 }
 
 public protocol ProviderDomainRelocationJournaling: Sendable {
+    func pendingPreservedData() async throws -> [ProviderPreservedDataLocation]
+    func acknowledgePreservedData(id: UUID) async throws
     func allJournals() async throws -> [ProviderDomainRelocationJournal]
     func journal(configurationIdentifier: String) async throws -> ProviderDomainRelocationJournal?
     func save(_ journal: ProviderDomainRelocationJournal) async throws
@@ -98,8 +117,18 @@ public actor ProviderDomainRelocationFileStore: ProviderDomainRelocationJournali
 
     public func save(_ journal: ProviderDomainRelocationJournal) throws {
         try ensureDirectoryExists()
+        // An interrupted move and a completed move both need a recovery pointer.
+        // Later journal updates must not resurrect an acknowledged alert.
+        if journal.phase == .sourceRemoved, let location = journal.preservedData {
+            let notices = try noticeDirectory()
+            try SecurePOSIXFile.replaceAtomically(
+                encoder.encode(location),
+                at: notices.appendingPathComponent(location.id.uuidString + ".json"),
+                permissions: 0o600
+            )
+        }
         let data = try encoder.encode(journal)
-        try data.write(to: fileURL(for: journal.configurationIdentifier), options: [.atomic])
+        try SecurePOSIXFile.replaceAtomically(data, at: fileURL(for: journal.configurationIdentifier), permissions: 0o600)
     }
 
     public func remove(configurationIdentifier: String) throws {
@@ -108,8 +137,38 @@ public actor ProviderDomainRelocationFileStore: ProviderDomainRelocationJournali
         try FileManager.default.removeItem(at: url)
     }
 
+    // Pending notices survive journal removal without making a healthy domain need repair.
+    private func noticeDirectory() throws -> URL {
+        try ensureDirectoryExists()
+        let url = directoryURL.appendingPathComponent("PreservedData-" + ProviderRuntimeProfile.current.rawValue)
+        try SecurePOSIXFile.ensureDirectory(url)
+        return url
+    }
+
+    public func pendingPreservedData() throws -> [ProviderPreservedDataLocation] {
+        let directory = try noticeDirectory()
+        let files = try FileManager.default.contentsOfDirectory(
+            at: directory, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]
+        )
+        return try files.filter { $0.pathExtension == "json" }.sorted { $0.path < $1.path }.map { file in
+            guard SecurePOSIXFile.isRegularFile(file) else { throw ProviderDiagnosticStoreError.unsafeFileType }
+            let notice = try decoder.decode(ProviderPreservedDataLocation.self, from: Data(contentsOf: file))
+            guard notice.url.isFileURL, notice.id.uuidString + ".json" == file.lastPathComponent else {
+                throw ProviderDiagnosticStoreError.unsafeFileType
+            }
+            return notice
+        }
+    }
+
+    public func acknowledgePreservedData(id: UUID) throws {
+        let file = try noticeDirectory().appendingPathComponent(id.uuidString + ".json")
+        guard SecurePOSIXFile.pathKind(file) != .missing else { return }
+        guard SecurePOSIXFile.isRegularFile(file) else { throw ProviderDiagnosticStoreError.unsafeFileType }
+        try FileManager.default.removeItem(at: file)
+    }
+
     private func ensureDirectoryExists() throws {
-        try FileManager.default.createDirectory(at: directoryURL, withIntermediateDirectories: true)
+        try SecurePOSIXFile.ensureDirectory(directoryURL)
     }
 
     private func fileURL(for configurationIdentifier: String) -> URL {

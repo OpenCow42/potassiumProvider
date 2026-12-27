@@ -247,7 +247,12 @@ operation, so Change Storage is a remove-and-recreate transition:
 3. Prepare the exact target domain. External targets receive a new Apple-generated
    domain identifier; the stable configuration identifier does not change.
 4. Remove the source with preserve-dirty-user-data mode. If macOS returns a
-   preserved-data URL, the app offers to reveal it in Finder.
+   preserved-data URL, store the location in the source-removed journal and
+   in a private reminder for the current runtime profile. Each reminder has a
+   unique ID. The app reloads reminders separately from placement repair, so
+   finishing a move or rolling it back leaves the reminder available. Reveal
+   in Finder and Dismiss clear only the matching reminder and leave the files
+   intact. No recovery location is sent to the server or diagnostic log.
 5. Save the replacement configuration and register the prepared target.
 6. Remove SQLite rows keyed by the old domain identifier.
 7. Reclaim Desktop & Documents when they were active, including renewed consent

@@ -413,6 +413,17 @@ final class PotassiumProviderAppModel: ObservableObject {
         manualDriveNames[accountIdentifier] = driveName
     }
 
+    func acknowledgePreservedData(_ location: ProviderPreservedDataLocation) async {
+        do {
+            try await relocationJournalStore.acknowledgePreservedData(id: location.id)
+            if preservedDataLocation == nil || preservedDataLocation?.id == location.id {
+                preservedDataLocation = try await relocationJournalStore.pendingPreservedData().first
+            }
+        } catch {
+            errorMessage = "Could not update the reminder for preserved local data."
+        }
+    }
+
     func reloadStoredState() async {
         isReloadingStoredState = true
         defer { isReloadingStoredState = false }
@@ -449,6 +460,15 @@ final class PotassiumProviderAppModel: ObservableObject {
             errorMessage = "Could not load saved provider state: \(error.localizedDescription)"
             statusMessage = nil
         }
+        #if os(macOS)
+        if preservedDataLocation == nil {
+            do {
+                preservedDataLocation = try await relocationJournalStore.pendingPreservedData().first
+            } catch {
+                if errorMessage == nil { errorMessage = "Could not load reminders for preserved local data." }
+            }
+        }
+        #endif
     }
 
     func connectWithOAuth() async {
@@ -2250,14 +2270,20 @@ final class PotassiumProviderAppModel: ObservableObject {
             )
             sourceWasRemoved = true
             if let preservedURL {
-                preservedDataLocation = ProviderPreservedDataLocation(
+                journal.preservedData = ProviderPreservedDataLocation(
                     url: preservedURL,
                     driveName: sourceConfiguration.driveName
                 )
             }
             journal.phase = .sourceRemoved
             journal.updatedAt = Date()
-            try await relocationJournalStore.save(journal)
+            do {
+                try await relocationJournalStore.save(journal)
+            } catch {
+                if let location = journal.preservedData { preservedDataLocation = location }
+                throw error
+            }
+            if preservedDataLocation == nil { preservedDataLocation = journal.preservedData }
 
             var replacementConfiguration = sourceConfiguration
             replacementConfiguration.domainIdentifier = prepared.domainIdentifier
@@ -2759,11 +2785,20 @@ final class PotassiumProviderAppModel: ObservableObject {
 
     private func reclaimKnownFolders(for configuration: ProviderDomainConfiguration) async throws {
         let token = try await usableToken(accountIdentifier: configuration.accountIdentifier)
-        let parentFileID = try await KDrivePrivateDirectoryResolver.resolveFileID(
+        let remote = fileProviderFactory(token.accessToken)
+        let privateFileID = try await KDrivePrivateDirectoryResolver.resolveFileID(
             driveID: configuration.driveID,
             rootFileID: configuration.rootFileID,
-            remote: fileProviderFactory(token.accessToken)
+            remote: remote
         )
+        let parentFileID: Int
+        switch configuration.knownFolderLayout {
+        case .legacyPrivate: parentFileID = privateFileID
+        case .machineNamespace:
+            parentFileID = try await KDriveMachineNamespaceResolver.resolveOrCreate(
+                driveID: configuration.driveID, privateDirectoryFileID: privateFileID,
+                computerName: computerNameProvider(), remote: remote).fileID
+        }
         try await domainRegistrar.claimKnownFolders(
             for: configuration,
             parentFileID: parentFileID

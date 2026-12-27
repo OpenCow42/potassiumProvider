@@ -167,11 +167,11 @@ struct ProviderSetupView: View {
         ) { location in
             Button("Reveal in Finder") {
                 NSWorkspace.shared.activateFileViewerSelecting([location.url])
-                model.preservedDataLocation = nil
+                Task { await model.acknowledgePreservedData(location) }
             }
             .accessibilityIdentifier("preserved-data-reveal-in-finder")
             Button("Dismiss", role: .cancel) {
-                model.preservedDataLocation = nil
+                Task { await model.acknowledgePreservedData(location) }
             }
             .accessibilityIdentifier("preserved-data-dismiss")
         } message: { location in

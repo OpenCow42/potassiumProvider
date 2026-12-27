@@ -184,6 +184,11 @@ repaired. See [App And Domains](doc/APP_AND_DOMAINS.md) and
 [Testing And Development](doc/TESTING_AND_DEVELOPMENT.md) for the lifecycle and
 physical-drive validation matrix.
 
+After a storage move, the app reclaims Desktop and Documents under their
+original parent, including the per-Mac folder where configured. If macOS
+preserves unsynced files, the reminder persists across relaunch until you
+choose Reveal in Finder or Dismiss. Both actions leave those files intact.
+
 Encrypted vault domains remain On This Mac. Relocation replaces the File
 Provider domain identifier, which also identifies the vault's trusted local
 rollback state. Until that state can be migrated atomically, the app hides the
